@@ -202,6 +202,43 @@ jobs:
           # "cancelled" rather than completing successfully first.
           sleep 300
 
+  # Fork change: builds with Xcode Cloud once check_status has passed, and waits
+  # for the result, so a green run still means a new build is in TestFlight.
+  # Set the repository variable BUILD_ON_GITHUB to 'true' to use the "build" job
+  # below (a GitHub Mac) instead.
+  build_xcode_cloud:
+    name: Build with Xcode Cloud
+    needs: [check_status]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    if: |
+      vars.BUILD_ON_GITHUB != 'true' && (
+        github.event_name == 'workflow_dispatch' ||
+        (vars.SCHEDULED_BUILD != 'false' && needs.check_status.outputs.IS_SECOND_IN_MONTH == 'true') ||
+        (vars.SCHEDULED_SYNC != 'false' && needs.check_status.outputs.NEW_COMMITS == 'true' ))
+    steps:
+      - name: Checkout the synced branch
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TARGET_BRANCH }}
+
+      - name: Build with Xcode Cloud and wait for TestFlight
+        env:
+          ASC_KEY_ID: ${{ secrets.FASTLANE_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.FASTLANE_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.FASTLANE_KEY }}
+          TEAMID: ${{ secrets.TEAMID }}
+          PUSHED: ${{ needs.check_status.outputs.NEW_COMMITS == 'true' && '--pushed' || '' }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet pyjwt cryptography requests
+          "$RUNNER_TEMP/venv/bin/python" .github/scripts/xcode_cloud_build.py \
+            --bundle-id "com.$TEAMID.loopkit.Loop" \
+            --branch "$TARGET_BRANCH" \
+            --sha "$(git rev-parse HEAD)" $PUSHED
+
   # Builds Loop. Certificates are assumed to be good, so a normal build needs
   # only this one macOS runner. If the build cannot get its certificate or
   # profiles, the job checks the certificates, renews them if needed (and
@@ -223,9 +260,10 @@ jobs:
       MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
     if:
       | # builds with manual start; if scheduled: once a month or when new commits are found
-      github.event_name == 'workflow_dispatch' ||
+      vars.BUILD_ON_GITHUB == 'true' && (
+        github.event_name == 'workflow_dispatch' ||
         (vars.SCHEDULED_BUILD != 'false' && needs.check_status.outputs.IS_SECOND_IN_MONTH == 'true') ||
-        (vars.SCHEDULED_SYNC != 'false' && needs.check_status.outputs.NEW_COMMITS == 'true' )
+        (vars.SCHEDULED_SYNC != 'false' && needs.check_status.outputs.NEW_COMMITS == 'true' ))
     steps:
       - name: Select Xcode version
         run: "sudo xcode-select --switch /Applications/Xcode_27.1.app/Contents/Developer"
